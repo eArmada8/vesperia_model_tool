@@ -18,6 +18,10 @@ except ModuleNotFoundError as e:
     input("Press Enter to abort.")
     raise
 
+# Configuration variable:
+# Convert the model from left-handed to right-handed (from Tales space to glTF space)
+flip_model_handedness_for_gltf = True
+
 # Global variable, do not edit
 e = '<'
 
@@ -595,13 +599,49 @@ def convert_fmt_for_gltf(fmt):
     new_fmt['stride'] = stride
     return(new_fmt)
 
-def fix_strides(submesh):
-    offset = 0
+def flip_mesh_handedness_for_gltf (submesh):
+    # Technically binormals aren't used but in case glTF ever changes
+    to_flip = ['POSITION', 'NORMAL', 'TANGENT', 'BINORMAL']
     for i in range(len(submesh['vb'])):
-        submesh['vb'][i]['fmt']['AlignedByteOffset'] = str(offset)
-        submesh['vb'][i]['stride'] = get_stride_from_dxgi_format(submesh['vb'][i]['fmt']['Format'])
-        offset += submesh['vb'][i]['stride']
+        semantic = submesh['fmt']['elements'][i]['SemanticName']
+        if semantic in to_flip:
+            submesh['vb'][i]['Buffer'] = [[-x if (i == 2 or (i == 3 and semantic == 'TANGENT')) else x
+                for i, x in enumerate(vec)] for vec in submesh['vb'][i]['Buffer']]
+    # Reverse the unwinding order of the triangles
+    if len(submesh['ib']) > 0 and isinstance(submesh['ib'][0], list):
+        submesh['ib'] = [[x[2], x[1], x[0]] for x in submesh['ib']]
+    else:
+        submesh['ib'].reverse()
     return(submesh)
+
+def flip_node_handedness_for_gltf (node):
+    # Grab the original transform
+    if 'matrix' in node:
+        node['matrix'] = [-x if i in [2,6,8,9,11,14] else x for i, x in enumerate(node['matrix'])]
+        return(node)
+    else:
+        t = node.get('translation', [0,0,0])
+        r = node.get('rotation', [0,0,0,1])
+        s = node.get('scale', [1,1,1])
+    # Remove the original transform
+    node.pop('matrix', None)
+    node.pop('translation', None)
+    node.pop('rotation', None)
+    node.pop('scale', None)
+    # Change handedness by flipping Z
+    t = [t[0], t[1], -t[2]]
+    r = [-r[0], -r[1], r[2], r[3]] #xyzw
+    # Write back the new transform
+    if not t == [0,0,0]:
+        node['translation'] = t
+    if not r == [0,0,0,1]:
+        node['rotation'] = r #xyzw
+    if not s == [1,1,1]:
+        node['scale'] = s
+    return(node)
+
+def flip_ibm_handedness_for_gltf (ibm):
+    return([-x if i in [2,6,8,9,11,14] else x for i, x in enumerate(ibm)])
 
 def write_gltf(base_name, skel_struct, vgmaps, mesh_blocks_info, meshes, material_struct,\
         overwrite = False, write_binary_gltf = True):
@@ -649,6 +689,8 @@ def write_gltf(base_name, skel_struct, vgmaps, mesh_blocks_info, meshes, materia
     # Nodes
     for i in range(len(skel_struct)):
         g_node = {'children': skel_struct[i]['children'], 'name': skel_struct[i]['name'], 'matrix': skel_struct[i]['matrix']}
+        if flip_model_handedness_for_gltf == True:
+            g_node = flip_node_handedness_for_gltf(g_node)
         gltf_data['nodes'].append(g_node)
     for i in range(len(gltf_data['nodes'])):
         if len(gltf_data['nodes'][i]['children']) == 0 and i > 0:
@@ -677,6 +719,8 @@ def write_gltf(base_name, skel_struct, vgmaps, mesh_blocks_info, meshes, materia
         for vgmap in vgmaps:
             vgmap_nodes = [node_list.index(x) for x in list(vgmap.keys())]
             ibms = [skel_struct[j]['inv_matrix'] for j in vgmap_nodes]
+            if flip_model_handedness_for_gltf == True:
+                ibms = [flip_ibm_handedness_for_gltf(x) for x in ibms]
             inv_mtx_buffer = b''.join([struct.pack("<16f", *x) for x in ibms])
             ibms_struct.append(ibms)
             inv_mtx_buffers.append(inv_mtx_buffer)
@@ -689,6 +733,8 @@ def write_gltf(base_name, skel_struct, vgmaps, mesh_blocks_info, meshes, materia
         for j in range(len(mesh_block_tree[mesh])): #Submesh
             i = mesh_block_tree[mesh][j]
             # Vertex Buffer
+            if flip_model_handedness_for_gltf == True:
+                meshes[i] = flip_mesh_handedness_for_gltf (meshes[i])
             gltf_fmt = convert_fmt_for_gltf(meshes[i]['fmt'])
             vb_stream = io.BytesIO()
             write_vb_stream(meshes[i]['vb'], vb_stream, gltf_fmt, e='<', interleave = False)
